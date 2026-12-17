@@ -309,7 +309,7 @@
 
 <section id="uploadSection">
   <div class="section-head"><span class="step-num">1</span><h2 class="section-title">파일 올리기</h2></div>
-  <p class="section-desc">나이스(NEIS)에서 <b>문항정보표</b>와 <b>교과목별 학생답 정오표</b>를 각각 <b>엑셀(xlsx) 파일로 다운로드</b>한 뒤 아래에 그대로 올려주세요.</p>
+  <p class="section-desc">나이스(NEIS)에서 <b>문항정보표</b>와 <b>교과목별 학생답 정오표</b>를 각각 <b>엑셀(xlsx) 또는 PDF 파일로 다운로드</b>한 뒤 아래에 그대로 올려주세요.</p>
 
   <div class="upload-grid three">
     <div class="upload-card required" id="cardItemInfo">
@@ -317,9 +317,9 @@
       <p class="hint">문항, 정답, 배점, 성취기준, 난이도 열이 있는 표</p>
       <label class="file-drop" for="fileItemInfo">
         <span class="bubble">①</span>
-        <span id="itemInfoDropText">클릭해서 파일 선택 (xlsx, csv)</span>
+        <span id="itemInfoDropText">클릭해서 파일 선택 (xlsx, csv, pdf)</span>
       </label>
-      <input type="file" id="fileItemInfo" accept=".xlsx,.xls,.csv" style="display:none">
+      <input type="file" id="fileItemInfo" accept=".xlsx,.xls,.csv,.pdf,application/pdf" style="display:none">
       <div class="file-status" id="itemInfoStatus"></div>
     </div>
 
@@ -328,9 +328,9 @@
       <p class="hint">반별로 여러 파일을 동시에 올릴 수 있어요</p>
       <label class="file-drop" for="fileStudent">
         <span class="bubble">②</span>
-        <span id="studentDropText">클릭해서 파일 선택 — 여러 개 선택 가능 (xlsx, csv)</span>
+        <span id="studentDropText">클릭해서 파일 선택 — 여러 개 선택 가능 (xlsx, csv, pdf)</span>
       </label>
-      <input type="file" id="fileStudent" accept=".xlsx,.xls,.csv" multiple style="display:none">
+      <input type="file" id="fileStudent" accept=".xlsx,.xls,.csv,.pdf,application/pdf" multiple style="display:none">
       <div class="file-status" id="studentStatus"></div>
       <div id="studentFileList" class="file-list"></div>
     </div>
@@ -488,8 +488,12 @@ if(xr(e,"index.xml"))throw new Error("Unsupported NUMBERS 09 file");throw new Er
   // ---------------- Helpers ----------------
   function readFileAsRows(file, cb){
     const ext = (file.name.split(".").pop()||"").toLowerCase();
-    if (["pdf","hwp","hwpx","doc","docx"].includes(ext)){
-      cb(new Error(`${ext.toUpperCase()} 파일은 지원되지 않습니다 — 나이스(NEIS)에서 엑셀(xlsx) 파일로 다시 내려받아 올려주세요.`), null);
+    if (["hwp","hwpx","doc","docx"].includes(ext)){
+      cb(new Error(`${ext.toUpperCase()} 파일은 지원되지 않습니다 — 나이스(NEIS)에서 엑셀(xlsx) 또는 PDF 파일로 다시 내려받아 올려주세요.`), null);
+      return;
+    }
+    if (ext === "pdf"){
+      readPdfTableAsRows(file, cb);
       return;
     }
     const reader = new FileReader();
@@ -502,6 +506,87 @@ if(xr(e,"index.xml"))throw new Error("Unsupported NUMBERS 09 file");throw new Er
         cb(null, rows);
       }catch(err){
         cb(new Error("이 파일 형식을 읽지 못했습니다. 엑셀(xlsx) 또는 csv 파일인지 확인해주세요."), null);
+      }
+    };
+    reader.onerror = function(){ cb(new Error("파일을 읽을 수 없습니다"), null); };
+    reader.readAsArrayBuffer(file);
+  }
+
+  // Reconstruct a NEIS 문항정보표/정오표 PDF export into AOA rows (same shape as
+  // XLSX.utils.sheet_to_json(sheet,{header:1})) by clustering pdf.js text items
+  // into lines (by y position) and then into cells (by x gaps between items).
+  function readPdfTableAsRows(file, cb){
+    if (!window.pdfjsLib){
+      cb(new Error("PDF 처리 라이브러리를 아직 불러오지 못했습니다. 잠시 후 다시 시도해주세요."), null);
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = async function(e){
+      try{
+        const data = new Uint8Array(e.target.result);
+        const pdf = await pdfjsLib.getDocument({
+          data,
+          verbosity: (window.pdfjsLib && pdfjsLib.VerbosityLevel) ? pdfjsLib.VerbosityLevel.ERRORS : 0
+        }).promise;
+
+        const allRows = [];
+        for (let p=1; p<=pdf.numPages; p++){
+          const page = await pdf.getPage(p);
+          const tc = await page.getTextContent();
+          const items = (tc.items||[])
+            .filter(it => it.str && it.str.trim()!=="")
+            .map(it => {
+              const tr = it.transform || [1,0,0,1,0,0];
+              return { text: it.str, x: tr[4], y: tr[5], w: it.width || (it.str.length*6) };
+            });
+          if (!items.length) continue;
+
+          // Group items into text lines by y-position (NEIS exports are flat
+          // tables, so a small tolerance is usually enough even with slight jitter).
+          const lines = [];
+          items.forEach(it=>{
+            let line = lines.find(l => Math.abs(l.y - it.y) <= 3);
+            if (!line){ line = { y: it.y, items: [] }; lines.push(line); }
+            line.items.push(it);
+          });
+          lines.sort((a,b)=> b.y - a.y); // PDF y grows upward: top of page first
+
+          // A column gap must be noticeably wider than the normal space between
+          // characters inside one cell; estimate that from this page's own text.
+          const charWidths = items.map(it => it.w/Math.max(1,it.text.length)).filter(w=>w>0);
+          charWidths.sort((a,b)=>a-b);
+          const medCharW = charWidths.length ? charWidths[Math.floor(charWidths.length/2)] : 6;
+          const gapThresh = Math.max(medCharW*2.5, 10);
+
+          lines.forEach(line=>{
+            line.items.sort((a,b)=> a.x-b.x);
+            const cells = [];
+            let cur = null, prevEndX = null;
+            line.items.forEach(it=>{
+              if (cur!==null && prevEndX!==null && (it.x-prevEndX) < gapThresh){
+                cur += it.text;
+              } else {
+                if (cur!==null) cells.push(cur.trim());
+                cur = it.text;
+              }
+              prevEndX = it.x + it.w;
+            });
+            if (cur!==null) cells.push(cur.trim());
+            if (cells.some(c=>c!=="")) allRows.push(cells);
+          });
+        }
+
+        if (!allRows.length){
+          cb(new Error("PDF에서 표 데이터를 찾지 못했습니다. 스캔 이미지로 저장된 PDF는 읽을 수 없으니, 엑셀(xlsx)로 다시 내려받아 주세요."), null);
+          return;
+        }
+        // Pad every row to the same column count so downstream column-index
+        // logic (written for XLSX's rectangular AOA) doesn't break on ragged rows.
+        const maxCols = allRows.reduce((m,r)=>Math.max(m,r.length),0);
+        const padded = allRows.map(r => r.length<maxCols ? r.concat(Array(maxCols-r.length).fill("")) : r);
+        cb(null, padded);
+      }catch(err){
+        cb(new Error("PDF에서 표를 읽는 중 오류가 발생했습니다: "+((err&&err.message)||err)), null);
       }
     };
     reader.onerror = function(){ cb(new Error("파일을 읽을 수 없습니다"), null); };
@@ -1536,7 +1621,42 @@ if(xr(e,"index.xml"))throw new Error("Unsupported NUMBERS 09 file");throw new Er
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(standardRows), "성취기준별_분석");
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(levelRows), "성취수준별_정답률_답지반응률");
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(optionRows), "전체_답지반응률");
-    XLSX.writeFile(wb, "문항분석표.xlsx");
+    const wbout = XLSX.write(wb, {bookType:"xlsx", type:"array"});
+    const blob = new Blob([wbout], {type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"});
+    saveGeneratedFile("문항분석표", blob, {artifactExt:"xlsx", classicExt:"xlsx"});
+  }
+
+  // Saves a file generated in the browser, working in two very different hosts:
+  //  - Inside a Claude artifact, the frame can never trigger a download itself
+  //    (anchor-click / object-URL downloads are blocked by the sandbox), so this
+  //    goes through the platform's "downloads" capability instead.
+  //  - On an ordinary website (e.g. this same file deployed on Vercel), there is
+  //    no `window.claude`, so it falls back to the classic anchor-click method.
+  // `artifactExt`/`classicExt` can differ because the artifact downloads capability
+  // only allows certain extensions (no plain ".doc", for example).
+  async function saveGeneratedFile(baseName, blob, {artifactExt, classicExt}){
+    try{
+      if (window.claude && typeof window.claude.use === "function"){
+        const downloads = await window.claude.use("downloads");
+        if (downloads){
+          await downloads.save({ filename: `${baseName}.${artifactExt}`, data: blob });
+          return true;
+        }
+      }
+    }catch(err){
+      // Capability unavailable, not granted, or this extension isn't on its
+      // allowlist — fall through to the classic method below.
+    }
+    try{
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url; a.download = `${baseName}.${classicExt}`;
+      document.body.appendChild(a); a.click(); document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      return true;
+    }catch(err){
+      return false;
+    }
   }
 
   // ---------------- File input wiring ----------------
@@ -1714,11 +1834,11 @@ if(xr(e,"index.xml"))throw new Error("Unsupported NUMBERS 09 file");throw new Er
     });
     const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>${style}</style></head><body>${body}</body></html>`;
     const blob = new Blob(["\ufeff", html], { type: "application/msword" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url; a.download = "전체_문항_분석표.doc";
-    document.body.appendChild(a); a.click(); document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    // ".doc" isn't on the artifact downloads capability's extension allowlist,
+    // so inside an artifact this saves as ".html" instead (still opens fine in
+    // Word via File > Open); on an ordinary website it keeps the ".doc" name
+    // so double-clicking opens it in Word directly.
+    saveGeneratedFile("전체_문항_분석표", blob, {artifactExt:"html", classicExt:"doc"});
   }
 
   document.getElementById("exportDocBtn").addEventListener("click", ()=>{
