@@ -309,7 +309,7 @@
 
 <section id="uploadSection">
   <div class="section-head"><span class="step-num">1</span><h2 class="section-title">파일 올리기</h2></div>
-  <p class="section-desc">나이스(NEIS)에서 <b>문항정보표</b>와 <b>교과목별 학생답 정오표</b>를 각각 <b>엑셀(xlsx) 또는 PDF 파일로 다운로드</b>한 뒤 아래에 그대로 올려주세요.</p>
+  <p class="section-desc">나이스(NEIS)에서 <b>문항정보표</b>와 <b>교과목별 학생답 정오표</b>를 각각 <b>엑셀(xlsx) 파일로 다운로드</b>한 뒤 아래에 그대로 올려주세요. (PDF는 표가 정확히 읽히지 않아 받지 않습니다. 시험지만 PDF로 올려주세요.)</p>
 
   <div class="upload-grid three">
     <div class="upload-card required" id="cardItemInfo">
@@ -317,9 +317,9 @@
       <p class="hint">문항, 정답, 배점, 성취기준, 난이도 열이 있는 표</p>
       <label class="file-drop" for="fileItemInfo">
         <span class="bubble">①</span>
-        <span id="itemInfoDropText">클릭해서 파일 선택 (xlsx, csv, pdf)</span>
+        <span id="itemInfoDropText">클릭해서 파일 선택 (xlsx, csv)</span>
       </label>
-      <input type="file" id="fileItemInfo" accept=".xlsx,.xls,.csv,.pdf,application/pdf" style="display:none">
+      <input type="file" id="fileItemInfo" accept=".xlsx,.xls,.csv" style="display:none">
       <div class="file-status" id="itemInfoStatus"></div>
     </div>
 
@@ -328,9 +328,9 @@
       <p class="hint">반별로 여러 파일을 동시에 올릴 수 있어요</p>
       <label class="file-drop" for="fileStudent">
         <span class="bubble">②</span>
-        <span id="studentDropText">클릭해서 파일 선택 — 여러 개 선택 가능 (xlsx, csv, pdf)</span>
+        <span id="studentDropText">클릭해서 파일 선택 — 여러 개 선택 가능 (xlsx, csv)</span>
       </label>
-      <input type="file" id="fileStudent" accept=".xlsx,.xls,.csv,.pdf,application/pdf" multiple style="display:none">
+      <input type="file" id="fileStudent" accept=".xlsx,.xls,.csv" multiple style="display:none">
       <div class="file-status" id="studentStatus"></div>
       <div id="studentFileList" class="file-list"></div>
     </div>
@@ -489,7 +489,7 @@ if(xr(e,"index.xml"))throw new Error("Unsupported NUMBERS 09 file");throw new Er
   function readFileAsRows(file, cb){
     const ext = (file.name.split(".").pop()||"").toLowerCase();
     if (["hwp","hwpx","doc","docx"].includes(ext)){
-      cb(new Error(`${ext.toUpperCase()} 파일은 지원되지 않습니다 — 나이스(NEIS)에서 엑셀(xlsx) 또는 PDF 파일로 다시 내려받아 올려주세요.`), null);
+      cb(new Error(`${ext.toUpperCase()} 파일은 지원되지 않습니다 — 나이스(NEIS)에서 엑셀(xlsx) 파일로 다시 내려받아 올려주세요.`), null);
       return;
     }
     if (ext === "pdf"){
@@ -594,6 +594,19 @@ if(xr(e,"index.xml"))throw new Error("Unsupported NUMBERS 09 file");throw new Er
   }
 
   function norm(s){ return String(s==null?"":s).trim(); }
+
+  // Normalizes an answer/response cell: '정 답' style spacing, circled digits (①~⑩),
+  // '3.0' (numeric cells exported as floats) and '3번' all become plain '3'.
+  function normAns(s){
+    const v = String(s==null?"":s).replace(/\s+/g,"");
+    const circ = "①②③④⑤⑥⑦⑧⑨⑩";
+    const ci = circ.indexOf(v);
+    if (v.length===1 && ci>=0) return String(ci+1);
+    const m = v.match(/^([0-9]{1,2})(?:\.0+)?번?$/);
+    if (m) return String(parseInt(m[1],10));
+    return v;
+  }
+  function isAnsLike(s){ return /^[0-9]{1,2}$/.test(normAns(s)); }
 
   function normalizeDifficulty(raw){
     const v = norm(raw);
@@ -917,19 +930,27 @@ if(xr(e,"index.xml"))throw new Error("Unsupported NUMBERS 09 file");throw new Er
   // ---------------- Student sheet auto-detect ----------------
   function detectConfig(rows){
     let answerRow = -1;
-    for (let i=0;i<Math.min(rows.length,15);i++){
-      if ((rows[i]||[]).some(c=>norm(c)==="정답")) { answerRow = i; break; }
+    for (let i=0;i<Math.min(rows.length,20);i++){
+      if ((rows[i]||[]).some(c=>stripSpaces(c)==="정답")) { answerRow = i; break; }
     }
-    if (answerRow===-1) answerRow = 0;
+    if (answerRow===-1){
+      // No '정답' label: pick the early row with the most answer-like cells.
+      let best = 0, bestCount = 0;
+      for (let i=0;i<Math.min(rows.length,20);i++){
+        const cnt = (rows[i]||[]).filter(isAnsLike).length;
+        if (cnt > bestCount){ bestCount = cnt; best = i; }
+      }
+      answerRow = best;
+    }
 
     let pointsRow = -1;
     for (let i=answerRow+1;i<Math.min(rows.length,20);i++){
-      if ((rows[i]||[]).some(c=>norm(c)==="배점")) { pointsRow = i; break; }
+      if ((rows[i]||[]).some(c=>stripSpaces(c)==="배점")) { pointsRow = i; break; }
     }
     if (pointsRow===-1) pointsRow = answerRow+1;
 
     const aRow = rows[answerRow]||[];
-    let labelCol = aRow.findIndex(c=>norm(c)==="정답");
+    let labelCol = aRow.findIndex(c=>stripSpaces(c)==="정답");
     if (labelCol===-1) labelCol = 0;
 
     // Item columns: every cell after the '정답' label that looks like an answer choice (1-2 digit number).
@@ -938,12 +959,12 @@ if(xr(e,"index.xml"))throw new Error("Unsupported NUMBERS 09 file");throw new Er
     // not treated as the end of the item block.
     let itemCols = [];
     for (let c=labelCol+1; c<aRow.length; c++){
-      if (/^[0-9]{1,2}$/.test(norm(aRow[c]))) itemCols.push(c);
+      if (isAnsLike(aRow[c])) itemCols.push(c);
     }
     if (itemCols.length===0){
       // fallback: no '정답' label found on this row — scan whole row for any run of small integers
       for (let c=0;c<aRow.length;c++){
-        if (/^[0-9]{1,2}$/.test(norm(aRow[c]))) itemCols.push(c);
+        if (isAnsLike(aRow[c])) itemCols.push(c);
       }
     }
 
@@ -1003,8 +1024,9 @@ if(xr(e,"index.xml"))throw new Error("Unsupported NUMBERS 09 file");throw new Er
   }
 
   function configFromInputs(){
-    const itemCols = document.getElementById("cfgItemCols").value
-      .split(",").map(s=>parseInt(s.trim())-1).filter(n=>!isNaN(n) && n>=0);
+    // Accepts "4,5,6" as well as ranges like "4-23" or "4-13,15-24".
+    const itemCols = parseNumRange(document.getElementById("cfgItemCols").value)
+      .map(n=>n-1).filter(n=>!isNaN(n) && n>=0);
     return {
       answerRow: parseInt(document.getElementById("cfgAnswerRow").value)-1,
       pointsRow: parseInt(document.getElementById("cfgPointsRow").value)-1,
@@ -1146,7 +1168,7 @@ if(xr(e,"index.xml"))throw new Error("Unsupported NUMBERS 09 file");throw new Er
       if (name==="") continue;
       const total = Number(row[totalCol]);
       if (isNaN(total)) continue;
-      const resp = itemCols.map(c=>norm(row[c]));
+      const resp = itemCols.map(c=>normAns(row[c]));
       students.push({name, total, resp, source: sourceName});
     }
     return students;
@@ -1159,8 +1181,8 @@ if(xr(e,"index.xml"))throw new Error("Unsupported NUMBERS 09 file");throw new Er
     const firstRows = fileList[0].rows;
     const answers = [], points = [];
     for (let i=0;i<itemCount;i++){
-      answers.push(norm(firstRows[answerRow][itemCols[i]]));
-      points.push(Number(firstRows[pointsRow][itemCols[i]])||0);
+      answers.push(normAns((firstRows[answerRow]||[])[itemCols[i]]));
+      points.push(Number(normAns((firstRows[pointsRow]||[])[itemCols[i]]))||0);
     }
 
     let students = [];
@@ -1668,6 +1690,11 @@ if(xr(e,"index.xml"))throw new Error("Unsupported NUMBERS 09 file");throw new Er
   document.getElementById("fileItemInfo").addEventListener("change", (e)=>{
     const file = e.target.files[0];
     if (!file) return;
+    if (/\.pdf$/i.test(file.name)){
+      setStatus(document.getElementById("itemInfoStatus"), "PDF는 받지 않습니다. 나이스에서 엑셀(xlsx)로 내려받아 올려주세요.", false);
+      e.target.value = "";
+      return;
+    }
     itemInfoFileName = file.name;
     readFileAsRows(file, (err, rows)=>{
       const statusEl = document.getElementById("itemInfoStatus");
@@ -1684,8 +1711,12 @@ if(xr(e,"index.xml"))throw new Error("Unsupported NUMBERS 09 file");throw new Er
   });
 
   document.getElementById("fileStudent").addEventListener("change", (e)=>{
-    const files = Array.from(e.target.files || []);
-    if (!files.length) return;
+    const picked = Array.from(e.target.files || []);
+    const files = picked.filter(f=>!/\.pdf$/i.test(f.name));
+    if (files.length < picked.length){
+      setStatus(document.getElementById("studentStatus"), "PDF 파일은 제외했습니다. 나이스에서 엑셀(xlsx)로 내려받아 올려주세요.", false);
+    }
+    if (!files.length){ e.target.value = ""; return; }
     let pending = files.length;
     const statusEl = document.getElementById("studentStatus");
     setStatus(statusEl, `${files.length}개 파일 읽는 중...`, null);
@@ -1774,7 +1805,7 @@ if(xr(e,"index.xml"))throw new Error("Unsupported NUMBERS 09 file");throw new Er
     if (!validFiles.length){ errEl.textContent = "학생 정오표를 먼저 올려주세요."; return; }
     try{
       config = configFromInputs();
-      if (!config.itemCols || config.itemCols.length<=0) throw new Error("문항 열 번호를 확인해주세요.");
+      if (!config.itemCols || config.itemCols.length<=0) throw new Error("'정답' 행에서 문항 열을 찾지 못했습니다. 위 '인식 결과 확인'의 미리보기에서 정답이 들어 있는 행·열을 보고, '정답 행'과 '문항 열'(예: 4-23)을 직접 입력한 뒤 다시 눌러주세요.");
       results = computeResults(validFiles, config, itemInfoMap, examQuestionMap);
       renderResults(results);
       // fresh analysis → clear any previous narrative output
